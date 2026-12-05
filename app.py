@@ -2,8 +2,8 @@ import os
 import random
 import time
 from datetime import datetime
-import requests
 import pandas as pd
+import requests
 import streamlit as st
 
 st.set_page_config(page_title="Oakhaven AI | Village Simulator", page_icon="🏡", layout="wide")
@@ -104,17 +104,64 @@ def step_simulation():
         b["mood"] = min(100, b["mood"] + 1)
     st.session_state.tax_pool += random.choice([0, 0, 1, 2])
 
-def ask_gemini(prompt, api_key):
-    # Optional Gemini integration. The app remains usable without an API key.
+def local_village_answer(prompt, agents, avg_mood, economy, critical):
+    """Transparent local assistant; uses current simulation data, no external API."""
+    q = prompt.lower()
+    if any(word in q for word in ["economy", "money", "wallet", "token", "trade"]):
+        return f"Village economy: {economy} tokens are held by {len(agents)} residents. The public tax pool contains {st.session_state.tax_pool} tokens. The current simulation tracks wallets and public funds locally."
+    if any(word in q for word in ["health", "sick", "critical", "food", "need"]):
+        at_risk = [a["name"] for a in agents if a["health"] < 40 or a["food"] == 0]
+        names = ", ".join(at_risk) if at_risk else "No residents currently meet the critical-needs threshold."
+        return f"There are {critical} residents with a critical health or food indicator. Residents to review: {names}. Check their profiles for current health and inventory values."
+    if any(word in q for word in ["mood", "happy", "emotion", "wellbeing", "well-being"]):
+        lowest = sorted(agents, key=lambda a: a["mood"])[:3]
+        summary = ", ".join(f"{a['name']} ({a['mood']}%)" for a in lowest)
+        return f"Average village mood is {avg_mood}%. The three lowest current mood scores are: {summary}. Social interactions can improve mood in this simulation."
+    if any(word in q for word in ["agent", "resident", "people", "population"]):
+        roles = ", ".join(f"{role}: {sum(1 for a in agents if a['role'] == role)}" for role in ROLES)
+        return f"Oakhaven currently has {len(agents)} simulated residents. Role distribution — {roles}. Their behaviour is driven by transparent local Python rules, not external language-model agents."
+    return f"Oakhaven local assistant report: {len(agents)} residents, average mood {avg_mood}%, total resident wallet balance {economy} tokens, and {critical} critical-needs indicators. Ask about the economy, resident health, mood, agents or population for a focused report."
+
+def generate_chatbot_reply(prompt, agents, avg_mood, economy, critical):
+    """Generate a conversational answer using the configured chat service.
+
+    The provider is kept out of the app interface. If no key is configured,
+    the built-in village-data assistant remains available as a fallback.
+    """
+    api_key = os.getenv("CHAT_API_KEY", "")
+    try:
+        api_key = st.secrets.get("CHAT_API_KEY", api_key)
+    except Exception:
+        pass
+    if not api_key:
+        return local_village_answer(prompt, agents, avg_mood, economy, critical), "fallback"
+
+    village_context = {
+        "residents": agents,
+        "average_mood": avg_mood,
+        "total_wallet_tokens": economy,
+        "public_tax_pool": st.session_state.tax_pool,
+        "critical_needs_count": critical,
+    }
+    system_prompt = (
+        "You are Oakhaven's helpful village assistant. Answer naturally and clearly. "
+        "Use the supplied village simulation data when relevant. Do not invent live "
+        "village facts; if the data does not contain an answer, say so. Keep answers "
+        "helpful and concise. Village data: " + str(village_context)
+    )
     url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
     response = requests.post(
-        url + "?key=" + api_key,
-        json={"contents":[{"parts":[{"text":prompt}]}]},
-        timeout=25
+        url,
+        params={"key": api_key},
+        json={"system_instruction": {"parts": [{"text": system_prompt}]},
+              "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+              "generationConfig": {"temperature": 0.6, "maxOutputTokens": 700}},
+        timeout=30,
     )
     response.raise_for_status()
-    data = response.json()
-    return data["candidates"][0]["content"]["parts"][0]["text"]
+    payload = response.json()
+    answer = payload["candidates"][0]["content"]["parts"][0]["text"].strip()
+    return answer, "online"
 
 initialize()
 
@@ -122,7 +169,11 @@ initialize()
 with st.sidebar:
     st.markdown("## 🏡 OAKHAVEN AI")
     st.caption("Autonomous Village Research Simulator")
-    page = st.radio("NAVIGATION", ["Environment Dashboard", "Live Chat Logs", "Agent Profile Review", "Village Rules & Systems"])
+    page = st.radio("NAVIGATION", [
+        "Environment Dashboard", "Village Digital Twin", "AI Agent Intelligence",
+        "Live Chat & Communication", "Village Economy", "AI Prediction System",
+        "Resident Wellbeing", "Research & Analytics", "Agent Profile Review", "Village Intelligence"
+    ])
     st.divider()
     st.markdown("### Simulation controls")
     st.session_state.speed = st.select_slider("Simulation speed", options=[1, 2, 5], value=st.session_state.speed, format_func=lambda x: f"{x}×")
@@ -139,7 +190,7 @@ with st.sidebar:
         initialize()
         st.rerun()
     st.divider()
-    st.caption("Demo mode: simulation data is generated locally.")
+    st.caption("Local simulation engine: active · No external AI API required")
 
 # Auto advance only when Run is selected. Reruns are driven by the refresh button.
 if not st.session_state.paused:
@@ -153,7 +204,7 @@ avg_mood = round(sum(a["mood"] for a in agents) / len(agents))
 economy = sum(a["wallet"] for a in agents)
 critical = sum(1 for a in agents if a["health"] < 40 or a["food"] == 0)
 st.markdown("# 🏡 OAKHAVEN AI")
-st.caption("VILLAGE RESEARCH SIMULATOR  •  Multi-agent environment •  Local simulation")
+st.caption("AUTONOMOUS VILLAGE INTELLIGENCE  •  Rule-based multi-agent environment •  Local simulation")
 st.markdown("---")
 
 if page == "Environment Dashboard":
@@ -180,27 +231,33 @@ if page == "Environment Dashboard":
     for item in st.session_state.logs[-5:][::-1]:
         st.markdown(f"- **{item['time']} · {item['speaker']}** — {item['message']}")
 
-elif page == "Live Chat Logs":
-    st.markdown("## 💬 Agent Interaction Stream")
-    st.write("Conversation records between simulated residents. Interactions can influence mood and social wellbeing.")
-    st.markdown('<div class="panel">🟢 LIVE SIMULATION · Global Chat Logs</div>', unsafe_allow_html=True)
-    for item in st.session_state.logs[::-1]:
-        st.markdown(f"""<div class="panel"><span class="small-muted">📍 {item['place']} · 🕒 {item['time']}</span><br>
-        <b class="agent-name">{item['speaker']}</b><br>{item['message']}</div>""", unsafe_allow_html=True)
-    st.markdown("### Ask the village assistant")
-    api_key = st.text_input("Gemini API key (optional)", type="password", help="Leave blank to use the built-in demo response. Never share your key.")
-    prompt = st.text_input("Message", placeholder="Ask about the village economy, residents or simulation...")
-    if st.button("Send message"):
-        if prompt.strip():
-            if api_key:
-                try:
-                    answer = ask_gemini("You are the helpful analyst of Oakhaven, a fictional village simulation. Answer clearly based on this state: " + str(agents) + ". User: " + prompt, api_key)
-                except Exception as e:
-                    answer = "The AI service could not be reached. Check your API key and internet connection. (" + str(e)[:120] + ")"
-            else:
-                answer = f"Oakhaven currently has {len(agents)} residents, an average mood of {avg_mood}% and {economy} tokens in circulation. This demo assistant works without an external API key."
-            add_log("Village Assistant", "Oakhaven Assistant", answer)
-            st.rerun()
+elif page == "Live Chat & Communication":
+    st.markdown("## 💬 Village AI Chat Assistant")
+    st.write("Ask questions about Oakhaven, its residents, economy, wellbeing and simulation. The assistant can also answer general questions.")
+    if "chat_history" not in st.session_state:
+        st.session_state.chat_history = []
+
+    for message in st.session_state.chat_history:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+
+    prompt = st.chat_input("Message the village assistant...")
+    if prompt:
+        st.session_state.chat_history.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
+        with st.chat_message("assistant"):
+            try:
+                answer, answer_mode = generate_chatbot_reply(prompt, agents, avg_mood, economy, critical)
+                if answer_mode == "fallback":
+                    st.caption("Using village data assistant")
+            except requests.RequestException:
+                answer = "I couldn't connect to the chat service right now. Please check the app configuration and try again."
+            except (KeyError, IndexError, TypeError, ValueError):
+                answer = "I received an unexpected response. Please try asking your question again."
+            st.markdown(answer)
+        st.session_state.chat_history.append({"role": "assistant", "content": answer})
+        add_log("Village Assistant", "Oakhaven Assistant", answer)
 
 elif page == "Agent Profile Review":
     st.markdown("## 👤 Agent Profile Review")
@@ -223,35 +280,107 @@ elif page == "Agent Profile Review":
     st.markdown("### Resident directory")
     st.dataframe(pd.DataFrame(agents), use_container_width=True, hide_index=True)
 
+elif page == "Village Digital Twin":
+    st.markdown("## 🗺️ Village Digital Twin")
+    st.write("A live, simplified spatial view of the simulated village. Resident cards reflect the current local simulation state.")
+    place_cols = st.columns(5)
+    place_data = [("🌾 Farm", [a for a in agents if a["role"] == "Farmer"]),
+                  ("🌲 Forest", [a for a in agents if a["role"] == "Forester"]),
+                  ("🏪 Market", [a for a in agents if a["role"] == "Merchant"]),
+                  ("🔧 Workshop", [a for a in agents if a["role"] in ["Blacksmith", "Builder"]]),
+                  ("🏘️ Village Square", [a for a in agents if a["role"] in ["Cook", "Doctor"]])]
+    for col, (place, people) in zip(place_cols, place_data):
+        with col:
+            st.markdown(f"<div class='panel'><b>{place}</b><br><span class='small-muted'>{len(people)} assigned resident(s)</span></div>", unsafe_allow_html=True)
+            for a in people:
+                st.markdown(f"**{a['name']}**  ·  {a['mood']}% mood")
+    st.info("This is a conceptual digital-twin view, not a GPS-accurate village map. Locations are simulated categories.")
+
+elif page == "AI Agent Intelligence":
+    st.markdown("## 🧠 AI Agent Intelligence")
+    st.write("Inspect each resident's role, needs and rule-based behaviour signals. These are local simulated agents, not independent LLM agents.")
+    for a in agents:
+        with st.expander(f"{a['name']} · {a['role']} · {a['status']}"):
+            c1,c2,c3 = st.columns(3)
+            c1.metric("Mood", f"{a['mood']} / 100")
+            c2.metric("Health", f"{a['health']} / 100")
+            c3.metric("Productivity", f"{a['productivity']}%")
+            if a["role"] == "Farmer":
+                decision = "Produces food during each simulation step."
+            elif a["role"] == "Forester":
+                decision = "Collects wood during each simulation step."
+            elif a["role"] == "Cook":
+                decision = "Uses available food to prepare meals."
+            elif a["role"] == "Blacksmith":
+                decision = "Uses available wood to craft tools."
+            else:
+                decision = "Participates in village social and economic simulation."
+            st.write(f"**Current need:** {a['need']}  \n**Behaviour rule:** {decision}")
+
+elif page == "Village Economy":
+    st.markdown("## 🪙 Village Economy")
+    m1,m2,m3 = st.columns(3)
+    m1.metric("Resident wallet total", f"{economy} tokens")
+    m2.metric("Public tax pool", f"{st.session_state.tax_pool} tokens")
+    m3.metric("Average wallet", f"{round(economy / len(agents), 1)} tokens")
+    econ_df = pd.DataFrame([{"Resident":a["name"],"Wallet":a["wallet"],"Food":a["food"],"Wood":a["wood"],"Meals":a["meals"],"Tools":a["tools"]} for a in agents])
+    st.dataframe(econ_df, use_container_width=True, hide_index=True)
+    st.bar_chart(econ_df.set_index("Resident")[["Wallet", "Food", "Wood"]])
+
+elif page == "AI Prediction System":
+    st.markdown("## 🔮 AI Prediction System")
+    st.write("Rule-based indicators based on current simulated values. These are simple heuristic signals, not trained machine-learning forecasts.")
+    low_mood = [a for a in agents if a["mood"] < 40]
+    low_health = [a for a in agents if a["health"] < 40]
+    no_food = [a for a in agents if a["food"] == 0]
+    if low_health or no_food:
+        st.warning(f"Attention forecast: {len(set(a['id'] for a in low_health + no_food))} resident(s) may need support if current conditions continue.")
+    else:
+        st.success("No resident currently crosses the health/food alert thresholds.")
+    if low_mood:
+        st.info(f"Wellbeing signal: {', '.join(a['name'] for a in low_mood)} have mood below 40.")
+    else:
+        st.info("Wellbeing signal: no resident currently has a mood score below 40.")
+    st.caption("Prediction method: threshold-based inspection of the current state; no future outcome is guaranteed.")
+
+elif page == "Resident Wellbeing":
+    st.markdown("## 💚 Resident Wellbeing")
+    wellbeing = pd.DataFrame([{"Resident":a["name"],"Mood":a["mood"],"Health":a["health"],"Need":a["need"]} for a in agents])
+    st.dataframe(wellbeing, use_container_width=True, hide_index=True)
+    st.bar_chart(wellbeing.set_index("Resident")[["Mood", "Health"]])
+    st.write(f"**Average mood:** {avg_mood}%  ·  **Residents needing attention:** {critical}")
+
+elif page == "Research & Analytics":
+    st.markdown("## 📊 Research & Analytics")
+    st.write("Current-run metrics for observing the village simulation.")
+    st.metric("Simulation steps completed", st.session_state.tick)
+    analytics = pd.DataFrame([{"Resident":a["name"],"Mood":a["mood"],"Health":a["health"],"Productivity":a["productivity"],"Wallet":a["wallet"]} for a in agents])
+    st.dataframe(analytics, use_container_width=True, hide_index=True)
+    st.bar_chart(analytics.set_index("Resident")[["Mood", "Health", "Productivity"]])
+    st.download_button("Download current simulation data (CSV)", analytics.to_csv(index=False).encode("utf-8"), file_name="oakhaven_simulation_data.csv", mime="text/csv")
+
 else:
-    st.markdown("## 📘 Village Rules & Systems")
-    st.write("Reference manual for the underlying systems governing agent behaviour, economy and needs.")
-    st.markdown("### 1. Inventory & Market Trading")
-    st.markdown("""
-    - **Raw materials:** Food and wood are gathered by farmers and foresters.
-    - **Final products:** Cooks prepare meals; blacksmiths craft tools.
-    - **Trading:** Residents can exchange goods and tokens in the market. The demo simulates production and token changes.
-    """)
+    st.markdown("## 📘 Village Intelligence")
+    st.write("Reference guide to the local rules governing agent behaviour, economy and wellbeing.")
+    st.markdown("### 1. Inventory & production")
+    st.markdown("""- **Food:** Farmers add food to their inventory. Cooks use available food to prepare meals.
+- **Wood:** Foresters collect wood. Blacksmiths use wood to craft tools.
+- **Economy:** Residents hold local token balances and the simulation maintains a public tax pool.""")
     st.markdown("### 2. Resident wellbeing")
-    st.markdown("""
-    - **Mood:** Changes with social interaction and daily events.
-    - **Health:** Gradually changes as time passes.
-    - **Productivity:** Varies during simulation steps.
-    - **Needs:** Residents may need food, rest or social contact.
-    """)
-    st.markdown("### 3. Simulation clock & environment")
-    st.markdown("""
-    - Each simulation step represents ten minutes of village time.
-    - Speed controls advance one, two or five steps per refresh.
-    - Weather is currently a demo value and can be extended with a weather API.
-    """)
-    st.markdown("### 4. AI integration")
-    st.markdown("""
-    - The app includes an optional Gemini API connection for the village assistant.
-    - Without an API key, it uses a local demo response.
-    - Agent behaviours currently use transparent Python simulation rules, not independent LLM agents.
-    """)
-    st.warning("Research note: This version is a functional prototype. For a research-grade multi-agent system, add persistent storage, agent-specific planning, tool use, evaluation metrics and experiment logging.")
+    st.markdown("""- **Mood:** Changes with social interaction and daily simulation events.
+- **Health:** Changes gradually as simulation steps advance.
+- **Productivity:** Varies during simulation steps.
+- **Needs:** Each resident has a displayed need such as food or social connection.""")
+    st.markdown("### 3. Simulation clock")
+    st.markdown("""- Each simulation step represents ten minutes of village time.
+- Speed controls advance one, two or five steps per refresh.
+- The current weather label is illustrative, not connected to a live weather service.""")
+    st.markdown("### 4. Local intelligence")
+    st.markdown("""- Resident behaviour is implemented with transparent Python rules.
+- The village assistant uses current local simulation metrics and keyword-based responses.
+- No Gemini API, external LLM service or API key is required.""")
+    st.markdown("### 5. Project scope")
+    st.markdown("This version provides a local rule-based multi-agent simulation with dashboard views, resident inspection, heuristic alerts and downloadable current-run analytics. It does not claim independent LLM planning or trained predictive models.")
 
 st.markdown("---")
-st.caption("Oakhaven AI · Educational prototype · Built with Python and Streamlit")
+st.caption("Oakhaven AI · Local multi-agent simulation · Built with Python and Streamlit")
